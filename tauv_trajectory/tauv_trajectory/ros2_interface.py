@@ -22,13 +22,13 @@ Parameters:
 """
 
 import math
-from typing import Optional
+from typing import Optional, List
 
 import numpy as np
 import rclpy
 from rclpy.node import Node
-from nav_msgs.msg import Odometry
-from geometry_msgs.msg import Vector3, Quaternion, Point, AccelStamped
+from nav_msgs.msg import Odometry, Path
+from geometry_msgs.msg import Vector3, Quaternion, Point, AccelStamped, PoseStamped
 from tauv_msgs.msg import Status
 
 from .core import PurePursuitPlanner, VehicleState
@@ -68,6 +68,31 @@ def odom_to_vehicle_state(msg: Odometry) -> VehicleState:
         angular_acceleration=np.zeros(3),
     )
 
+def convert_states_to_ros2_path(vehicle_states: List[VehicleState], frame_id: str = "map") -> Path:
+    """
+    Converts a list of VehicleState dataclasses into a ROS 2 nav_msgs/Path message.
+    """
+    path_msg = Path()
+    path_msg.header.frame_id = frame_id
+
+    for state in vehicle_states:
+        pose_stamped = PoseStamped()
+        pose_stamped.header.frame_id = frame_id
+
+        # Unpack position array [x, y, z]
+        pose_stamped.pose.position.x = float(state.position[0])
+        pose_stamped.pose.position.y = float(state.position[1])
+        pose_stamped.pose.position.z = float(state.position[2])
+
+        # Unpack orientation array [x, y, z, w]
+        pose_stamped.pose.orientation.x = float(state.orientation[0])
+        pose_stamped.pose.orientation.y = float(state.orientation[1])
+        pose_stamped.pose.orientation.z = float(state.orientation[2])
+        pose_stamped.pose.orientation.w = float(state.orientation[3])
+
+        path_msg.poses.append(pose_stamped)
+
+    return path_msg
 
 class CubicPursuitNode(Node):
 
@@ -84,9 +109,15 @@ class CubicPursuitNode(Node):
         self.declare_parameter('yaw_threshold_deg', 5.0)
         self.declare_parameter('roll_pitch_threshold_deg', 10.0)
         self.declare_parameter('path_mode', 'cubic_hermite')  # 'cubic_hermite' or 'straight_line'
+        self.declare_parameter('debug', False)  # for publishing path
 
         self._planner = PurePursuitPlanner()
         self._current_state: Optional[VehicleState] = None
+        self._prev_state: VehicleState = None
+
+        self._debug = self.get_parameter('debug').get_parameter_value().bool_value
+        if (self._debug):
+                self._traj_pub = self.create_publisher(Path, '/trajectory', 10)
 
         self._current_sub = self.create_subscription(
             Odometry, '/odometry/filtered', self._on_current_state, 10)
@@ -114,12 +145,20 @@ class CubicPursuitNode(Node):
         use_target_vel = self.get_parameter('use_target_vel').value
         path_mode = self.get_parameter('path_mode').value
 
+        if target_state == self._prev_state: # stop gap to prevent path regeneration
+            return
+        self._prev_state = target_state
+
         if path_mode == 'straight_line':
             self._planner.generate_straight_line_path(
                 self._current_state, target_state, speed, res, use_target_vel)
         else:
             self._planner.generate_path(
                 self._current_state, target_state, speed, res, use_target_vel)
+
+        if (self._debug):
+            msg = convert_states_to_ros2_path(self._planner.path, 'odom')
+            self._traj_pub.publish(msg)
 
         self.get_logger().info(
             f'Generated new {path_mode} path, duration={self._planner.duration:.2f}s.')
@@ -152,7 +191,7 @@ class CubicPursuitNode(Node):
 
         odom_msg = Odometry()
         odom_msg.header.stamp = stamp
-        odom_msg.header.frame_id = 'map'
+        odom_msg.header.frame_id = 'odom'
         odom_msg.pose.pose.position = numpy_to_point(setpoint.position)
         odom_msg.pose.pose.orientation = numpy_to_quat(setpoint.orientation)
         odom_msg.twist.twist.linear = numpy_to_vector3(setpoint.linear_velocity)
@@ -161,7 +200,7 @@ class CubicPursuitNode(Node):
 
         accel_msg = AccelStamped()
         accel_msg.header.stamp = stamp
-        accel_msg.header.frame_id = 'map'
+        accel_msg.header.frame_id = 'odom'
         accel_msg.accel.linear = numpy_to_vector3(setpoint.linear_acceleration)
         accel_msg.accel.angular = numpy_to_vector3(setpoint.angular_acceleration)
         self._accel_pub.publish(accel_msg)

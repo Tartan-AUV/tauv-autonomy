@@ -25,10 +25,11 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'thruster_forces = tauv_controller.thruster_forces:main', 
+            'thruster_forces = tauv_controller.thruster_forces:main',
             'controller = tauv_controller.controller:main',
             'oscillating = tauv_controller.oscintillating:main',
             'thruster_rpms = tauv_controller.thruster_rpms:main',
+            'setpoint_debug = tauv_controller.setpoint_debug:main',
 
         ],
     },
