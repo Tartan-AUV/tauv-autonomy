@@ -8,7 +8,7 @@ import rclpy
 from rclpy.node import Node
 from nav_msgs.msg import Odometry
 from tauv_msgs.msg import ThrusterSetpoint
-from geometry_msgs.msg import Wrench, Quaternion
+from geometry_msgs.msg import Wrench, Quaternion, AccelStamped
 from tauv_msgs.msg import PID
 import numpy as np
 from tauv_controller.pid import PIDController
@@ -34,9 +34,15 @@ class Controller(Node):
         self.pid_file_path = Path("/tauv-mono/ros_ws/src/tauv_autonomy/tauv_controller/config/pid_history.csv")
         self.last_csv_row = {}
 
+        self.declare_parameter('debug', False)
+        self._debug = self.get_parameter('debug').get_parameter_value().bool_value
+        # if (self._debug):
+        #     self._traj_pub = self.create_publisher(Path, '/trajectory', 10)
+
         # Subscriptions
         self.create_subscription(Odometry, '/odometry/filtered', self.odom_callback, 10)
         self.create_subscription(Odometry, '/setpoint', self.setpoint_callback, 10)
+        self.create_subscription(AccelStamped, '/setpoint/accel', self.setpoint_accel_callback, 10)
         self.create_subscription(PID, '/pid', self.pid_callback, 10)
 
         # Publisher
@@ -47,23 +53,24 @@ class Controller(Node):
         # State variables
         self.current_state = None
         self.setpoint = None
+        self.setpoint_accel = None
 
         self.pid_pos = {
-            'x':     PIDController(kp=2.5, kd=0.1),
-            'y':     PIDController(kp=2.5, kd=0.1),
-            'z':     PIDController(kp=15.0, kd=0.6),
-            'roll':  PIDController(kp=10.0, kd=3.0),
-            'pitch': PIDController(kp=1.0, kd=0.1),
-            'yaw':   PIDController(kp=2.5)
+            'x':     PIDController(kp=2.5, kd=0.3, max_output=3.0),
+            'y':     PIDController(kp=2.5, kd=0.3, max_output=3.0),
+            'z':     PIDController(kp=2.5, kd=0.3, max_output=2.0),
+            'roll':  PIDController(kp=2.5, kd=0.3, max_output=3.0),
+            'pitch': PIDController(kp=2.5, kd=0.3, max_output=3.0),
+            'yaw':   PIDController(kp=2.5, kd=0.3, max_output=3.0)
         }
 
         self.pid_vel = {
-            'x':     PIDController(kp=60.0, kd=0.2),
-            'y':     PIDController(kp=60.0, ki=0.2),
-            'z':     PIDController(kp=60.0, kd=3.0, ff=-26),
-            'roll':  PIDController(kp=1.0, kd=0.1, ff=1.0),
-            'pitch': PIDController(kp=3.0),
-            'yaw':   PIDController(kp=2.0, kd=0.1)
+            'x':     PIDController(kp=2.0, ki=0.4, kd=0.05, max_output=3.0),
+            'y':     PIDController(kp=2.0, ki=0.4, kd=0.05, max_output=3.0),
+            'z':     PIDController(kp=2.0, ki=0.4, kd=0.05, max_output=3.0),
+            'roll':  PIDController(kp=2.0, ki=0.4, kd=0.05, max_output=3.0),
+            'pitch': PIDController(kp=2.0, ki=0.4, kd=0.05, max_output=3.0),
+            'yaw':   PIDController(kp=2.0, ki=0.4, kd=0.05, max_output=3.0)
         }
 
         # self.load_pid_data()
@@ -76,7 +83,7 @@ class Controller(Node):
         self.publish_current_pid_gains()
 
         # Control loop timer
-        self.timer_period = 0.1  # 10Hz
+        self.timer_period = 0.05  # 20Hz
         self.timer = self.create_timer(self.timer_period, self.control_loop)
 
     def odom_callback(self, msg):
@@ -86,6 +93,10 @@ class Controller(Node):
     def setpoint_callback(self, msg):
         """Update the desired target state"""
         self.setpoint = msg
+
+    def setpoint_accel_callback(self, msg):
+        """Update the desired target state"""
+        self.setpoint_accel = msg
 
     def publish_current_pid_gains(self):
         msg = PID()
@@ -191,24 +202,35 @@ class Controller(Node):
 
         cur_lin_vel_world = R_body_to_world @ cur_lin_vel_body
         cur_ang_vel_world = R_body_to_world @ cur_ang_vel_body
-        
+
         # --- 2.5. DESIRED VELOCITY DATA IN WORLD FRAME ---
         # Assuming desired twist is in the desired body frame (standard ROS convention)
         R_des_body_to_world = quat_to_rot_matrix(des_orient_world)
 
-        des_lin_vel_body = np.array([
+        des_lin_vel_world = np.array([
             self.setpoint.twist.twist.linear.x,
             self.setpoint.twist.twist.linear.y,
             self.setpoint.twist.twist.linear.z
         ])
-        des_ang_vel_body = np.array([
+        des_ang_vel_world = np.array([
             self.setpoint.twist.twist.angular.x,
             self.setpoint.twist.twist.angular.y,
             self.setpoint.twist.twist.angular.z
         ])
+        # TODO I think the frames are wrong on the velocity
+        des_lin_acc_world = np.array([
+            self.setpoint_accel.accel.linear.x,
+            self.setpoint_accel.accel.linear.y,
+            self.setpoint_accel.accel.linear.z
+        ])
+        des_ang_acc_world = np.array([
+            self.setpoint_accel.accel.angular.x,
+            self.setpoint_accel.accel.angular.y,
+            self.setpoint_accel.accel.angular.z
+        ])
 
-        des_lin_vel_world = R_des_body_to_world @ des_lin_vel_body
-        des_ang_vel_world = R_des_body_to_world @ des_ang_vel_body
+        # des_lin_vel_world = R_des_body_to_world @ des_lin_vel_body
+        # des_ang_vel_world = R_des_body_to_world @ des_ang_vel_body
 
         # --- 3. CALCULATE ERRORS ---
 
@@ -255,26 +277,31 @@ class Controller(Node):
         # self.publish_current_pid_gains()
 
         # --- 4. OUTER LOOP: POSITION -> VELOCITY ---
-        max_lin = 0.5 # m/s
-        max_ang = 2 # rad/s
-
         # Include velocity feedforward directly into the commanded velocity calculations
-        cmd_lin_vel_x_world = np.clip(self.pid_pos['x'].compute(err_x_world, 0.0, dt, cur_lin_vel_world[0]) + des_lin_vel_world[0], -max_lin, max_lin)
-        cmd_lin_vel_y_world = np.clip(self.pid_pos['y'].compute(err_y_world, 0.0, dt, cur_lin_vel_world[1]) + des_lin_vel_world[1], -max_lin, max_lin)
-        cmd_lin_vel_z_world = np.clip(self.pid_pos['z'].compute(err_z_world, 0.0, dt, cur_lin_vel_world[2]) + des_lin_vel_world[2], -max_lin, max_lin)
+        cmd_lin_vel_x_world = self.pid_pos['x'].compute(err_x_world, 0.0, dt, cur_lin_vel_world[0]) + des_lin_vel_world[0]
+        cmd_lin_vel_y_world = self.pid_pos['y'].compute(err_y_world, 0.0, dt, cur_lin_vel_world[1]) + des_lin_vel_world[1]
+        cmd_lin_vel_z_world = self.pid_pos['z'].compute(err_z_world, 0.0, dt, cur_lin_vel_world[2]) + des_lin_vel_world[2]
 
-        cmd_ang_vel_roll_world  = np.clip(self.pid_pos['roll'].compute( err_roll_world,  0.0, dt, cur_ang_vel_world[0]) + des_ang_vel_world[0], -max_ang, max_ang)
-        cmd_ang_vel_pitch_world = np.clip(self.pid_pos['pitch'].compute(err_pitch_world, 0.0, dt, cur_ang_vel_world[1]) + des_ang_vel_world[1], -max_ang, max_ang)
-        cmd_ang_vel_yaw_world   = np.clip(self.pid_pos['yaw'].compute(  err_yaw_world,   0.0, dt, cur_ang_vel_world[2]) + des_ang_vel_world[2], -max_ang, max_ang)
+        cmd_ang_vel_roll_world  = self.pid_pos['roll'].compute( err_roll_world,  0.0, dt, cur_ang_vel_world[0]) + des_ang_vel_world[0]
+        cmd_ang_vel_pitch_world = self.pid_pos['pitch'].compute(err_pitch_world, 0.0, dt, cur_ang_vel_world[1]) + des_ang_vel_world[1]
+        cmd_ang_vel_yaw_world   = self.pid_pos['yaw'].compute(  err_yaw_world,   0.0, dt, cur_ang_vel_world[2]) + des_ang_vel_world[2]
 
         # --- 5. INNER LOOP: VELOCITY -> FORCE ---
-        force_x_world = self.pid_vel['x'].compute(cmd_lin_vel_x_world, cur_lin_vel_world[0], dt)
-        force_y_world = self.pid_vel['y'].compute(cmd_lin_vel_y_world, cur_lin_vel_world[1], dt)
-        force_z_world = self.pid_vel['z'].compute(cmd_lin_vel_z_world, cur_lin_vel_world[2], dt)
+        force_x_world = self.pid_vel['x'].compute(cmd_lin_vel_x_world, cur_lin_vel_world[0], dt) + des_lin_acc_world[0]
+        force_y_world = self.pid_vel['y'].compute(cmd_lin_vel_y_world, cur_lin_vel_world[1], dt) + des_lin_acc_world[1]
+        force_z_world = self.pid_vel['z'].compute(cmd_lin_vel_z_world, cur_lin_vel_world[2], dt) + des_lin_acc_world[2]
+        force_x_world = force_x_world * 22
+        force_y_world = force_y_world * 22
+        force_z_world = force_z_world * 22 - 26
 
-        torque_roll_world  = self.pid_vel['roll'].compute( cmd_ang_vel_roll_world,  cur_ang_vel_world[0], dt)
-        torque_pitch_world = self.pid_vel['pitch'].compute(cmd_ang_vel_pitch_world, cur_ang_vel_world[1], dt)
-        torque_yaw_world   = self.pid_vel['yaw'].compute(  cmd_ang_vel_yaw_world,   cur_ang_vel_world[2], dt)
+        torque_roll_world  = self.pid_vel['roll'].compute( cmd_ang_vel_roll_world,  cur_ang_vel_world[0], dt) + des_ang_acc_world[0]
+        torque_pitch_world = self.pid_vel['pitch'].compute(cmd_ang_vel_pitch_world, cur_ang_vel_world[1], dt) + des_ang_acc_world[1]
+        torque_yaw_world   = self.pid_vel['yaw'].compute(  cmd_ang_vel_yaw_world,   cur_ang_vel_world[2], dt) + des_ang_acc_world[2]
+        torque_roll_world  = torque_roll_world  * 10 + 1
+        torque_pitch_world = torque_pitch_world * 10
+        torque_yaw_world   = torque_yaw_world   * 10
+
+        # self.get_logger().info(f"{force_x_world:5.3f} {force_y_world:5.3f} {force_z_world:5.3f} || {torque_roll_world:5.3f} {torque_pitch_world:5.3f} {torque_yaw_world:5.3f}")
 
         # --- 6. ITS WRENCHING TIME ---
         demands_world = {
