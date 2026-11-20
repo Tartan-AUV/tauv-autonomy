@@ -148,18 +148,33 @@ def eval_cubic_acceleration(coeffs: np.ndarray, t: float) -> float:
     """Second derivative (acceleration) at time t"""
     return 2.0 * coeffs[2] + 6.0 * coeffs[3] * t
 
-
-@dataclass
+@dataclass(eq=False)
 class VehicleState:
-    position: np.ndarray # [x, y, z]
-    orientation: np.ndarray # [x, y, z, w]
-    linear_velocity: np.ndarray # [x, y, z]
-    angular_velocity: np.ndarray # [x, y, z]
-    # Not used as a boundary condition by the cubic solver -- kept around so
-    # this dataclass can still carry a feed-forward acceleration if a
-    # downstream controller wants one (e.g. read off the generated path).
-    linear_acceleration: np.ndarray = field(default_factory=lambda: np.zeros(3))
-    angular_acceleration: np.ndarray = field(default_factory=lambda: np.zeros(3))
+    position: np.ndarray  # [x, y, z]
+    orientation: np.ndarray  # [x, y, z, w]
+    linear_velocity: np.ndarray  # [x, y, z]
+    angular_velocity: np.ndarray  # [x, y, z]
+
+    # Feed-forward acceleration
+    linear_acceleration: np.ndarray = field(
+        default_factory=lambda: np.zeros(3)
+    )
+    angular_acceleration: np.ndarray = field(
+        default_factory=lambda: np.zeros(3)
+    )
+
+    def __eq__(self, other):
+        if not isinstance(other, VehicleState):
+            return NotImplemented
+
+        return (
+            np.allclose(self.position, other.position, atol=1e-5)
+            and np.allclose(self.orientation, other.orientation, atol=1e-5)
+            and np.allclose(self.linear_velocity, other.linear_velocity, atol=1e-5)
+            and np.allclose(self.angular_velocity, other.angular_velocity, atol=1e-5)
+            and np.allclose(self.linear_acceleration, other.linear_acceleration, atol=1e-5)
+            and np.allclose(self.angular_acceleration, other.angular_acceleration, atol=1e-5)
+        )
 
 
 class PurePursuitPlanner:
