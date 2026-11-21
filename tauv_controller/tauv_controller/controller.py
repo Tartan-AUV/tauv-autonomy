@@ -56,12 +56,8 @@ class Controller(Node):
         self.setpoint_accel = None
 
         self.pid_pos = {
-            'x':     PIDController(kp=2.5, kd=0.3, max_output=3.0),
-            'y':     PIDController(kp=2.5, kd=0.3, max_output=3.0),
-            'z':     PIDController(kp=2.5, kd=0.3, max_output=2.0),
-            'roll':  PIDController(kp=2.5, kd=0.3, max_output=3.0),
-            'pitch': PIDController(kp=2.5, kd=0.3, max_output=3.0),
-            'yaw':   PIDController(kp=2.5, kd=0.3, max_output=3.0)
+            'pos':   PIDController(kp=2.5, kd=0.0, max_output=1.0),
+            'ang':   PIDController(kp=2.5, kd=0.0, max_output=2.0)
         }
 
         self.pid_vel = {
@@ -83,7 +79,7 @@ class Controller(Node):
         self.publish_current_pid_gains()
 
         # Control loop timer
-        self.timer_period = 0.05  # 20Hz
+        self.timer_period = 0.01  # 100Hz
         self.timer = self.create_timer(self.timer_period, self.control_loop)
 
     def odom_callback(self, msg):
@@ -111,12 +107,13 @@ class Controller(Node):
             ]
 
         # Populate Position PIDF values
-        msg.pidf_x_pos = get_pidf_array(self.pid_pos['x'])
-        msg.pidf_y_pos = get_pidf_array(self.pid_pos['y'])
-        msg.pidf_z_pos = get_pidf_array(self.pid_pos['z'])
-        msg.pidf_roll_pos = get_pidf_array(self.pid_pos['roll'])
-        msg.pidf_pitch_pos = get_pidf_array(self.pid_pos['pitch'])
-        msg.pidf_yaw_pos = get_pidf_array(self.pid_pos['yaw'])
+        # TODO: This will be broken after pid changes
+        # msg.pidf_x_pos = get_pidf_array(self.pid_pos['x'])
+        # msg.pidf_y_pos = get_pidf_array(self.pid_pos['y'])
+        # msg.pidf_z_pos = get_pidf_array(self.pid_pos['z'])
+        # msg.pidf_roll_pos = get_pidf_array(self.pid_pos['roll'])
+        # msg.pidf_pitch_pos = get_pidf_array(self.pid_pos['pitch'])
+        # msg.pidf_yaw_pos = get_pidf_array(self.pid_pos['yaw'])
 
         # Populate Velocity PIDF values
         msg.pidf_x_vel = get_pidf_array(self.pid_vel['x'])
@@ -134,6 +131,7 @@ class Controller(Node):
         Callback to dynamically update PID gains from an external publisher.
         Expects msg arrays to be formatted as [kp, ki, kd, ff].
         """
+        # TODO: Fix this after redoing pid
         # Helper function to safely unpack the array and update the controller
         def update_controller_gains(controller, gain_array):
             # Ensure the array has the expected 4 elements before updating
@@ -147,12 +145,12 @@ class Controller(Node):
 
         try:
             # --- Update Position PIDs ---
-            update_controller_gains(self.pid_pos['x'], msg.pidf_x_pos)
-            update_controller_gains(self.pid_pos['y'], msg.pidf_y_pos)
-            update_controller_gains(self.pid_pos['z'], msg.pidf_z_pos)
-            update_controller_gains(self.pid_pos['roll'], msg.pidf_roll_pos)
-            update_controller_gains(self.pid_pos['pitch'], msg.pidf_pitch_pos)
-            update_controller_gains(self.pid_pos['yaw'], msg.pidf_yaw_pos)
+            # update_controller_gains(self.pid_pos['x'], msg.pidf_x_pos)
+            # update_controller_gains(self.pid_pos['y'], msg.pidf_y_pos)
+            # update_controller_gains(self.pid_pos['z'], msg.pidf_z_pos)
+            # update_controller_gains(self.pid_pos['roll'], msg.pidf_roll_pos)
+            # update_controller_gains(self.pid_pos['pitch'], msg.pidf_pitch_pos)
+            # update_controller_gains(self.pid_pos['yaw'], msg.pidf_yaw_pos)
 
             # --- Update Velocity PIDs ---
             update_controller_gains(self.pid_vel['x'], msg.pidf_x_vel)
@@ -235,9 +233,14 @@ class Controller(Node):
         # --- 3. CALCULATE ERRORS ---
 
         # Positional error (World Frame)
-        err_x_world = des_pos_world.x - cur_pos_world.x
-        err_y_world = des_pos_world.y - cur_pos_world.y
-        err_z_world = des_pos_world.z - cur_pos_world.z
+        err_pos_world = np.array([des_pos_world.x - cur_pos_world.x,
+                                  des_pos_world.y - cur_pos_world.y,
+                                  des_pos_world.z - cur_pos_world.z])
+        err_pos_norm = np.linalg.norm(err_pos_world)
+        if err_pos_norm > 1e-8:
+            err_pos_dir = err_pos_world / err_pos_norm
+        else:
+            err_pos_dir = np.zeros(3)
 
         # Quaternion multiplication math (q_des * conjugate(q_cur))
         # Note: The conjugate of q_cur is found by negating its x, y, and z components
@@ -248,55 +251,62 @@ class Controller(Node):
 
         # Normalize the error quaternion to prevent floating point drift
         norm = np.sqrt(err_w**2 + err_x**2 + err_y**2 + err_z**2)
+        if norm < 1e-8:
+            err_w, err_x, err_y, err_z = 1.0, 0.0, 0.0, 0.0
+        else:
+            err_w /= norm
+            err_x /= norm
+            err_y /= norm
+            err_z /= norm
 
-        # Create a temporary quaternion object to pass into existing quat_to_euler function
-        err_quat = Quaternion()
-        err_quat.w = err_w / norm
-        err_quat.x = err_x / norm
-        err_quat.y = err_y / norm
-        err_quat.z = err_z / norm
-        err_roll_world, err_pitch_world, err_yaw_world = quat_to_euler(err_quat)
+        # Ensure shortest rotation
+        if err_w < 0.0:
+            err_w = -err_w
+            err_x = -err_x
+            err_y = -err_y
+            err_z = -err_z
 
-        # --- 3.5. DEBUGGING ---
-        # err_x_world = 0
-        # err_y_world = 0
-        # err_z_world = 0
-        # err_roll_world = 0
-        # err_pitch_world = 0
-        # err_yaw_world = 0
+        # Calculate orientation error angle
+        err_angle = 2.0 * np.arctan2(np.sqrt(err_x**2 + err_y**2 + err_z**2), err_w)
+
+        # Calculate rotation axis
+        axis_norm = np.sqrt(err_x**2 + err_y**2 + err_z**2)
+        if axis_norm > 1e-8:
+            err_axis = np.array([err_x / axis_norm,
+                                 err_y / axis_norm,
+                                 err_z / axis_norm])
+        else:
+            err_axis = np.zeros(3)
 
         # --- 3.75. AUTO-TUNE FEEDFORWARD ---
-        if self.tune:
-            alpha = -0.5  # Velocity multiplier
-            beta = 2.0   # Position error multiplier
+        # if self.tune:
+        #     alpha = -0.5  # Velocity multiplier
+        #     beta = 2.0   # Position error multiplier
 
-            self.pid_vel['z'].ff += (beta * err_z_world) - (alpha * cur_lin_vel_world[2])
-            self.pid_vel['roll'].ff += (beta * err_roll_world) - (alpha * cur_ang_vel_world[0])
-            self.pid_vel['pitch'].ff += (beta * err_pitch_world) - (alpha * cur_ang_vel_world[1])
+        #     self.pid_vel['z'].ff += (beta * err_z_world) - (alpha * cur_lin_vel_world[2])
+        #     self.pid_vel['roll'].ff += (beta * err_roll_world) - (alpha * cur_ang_vel_world[0])
+        #     self.pid_vel['pitch'].ff += (beta * err_pitch_world) - (alpha * cur_ang_vel_world[1])
 
         # self.publish_current_pid_gains()
 
         # --- 4. OUTER LOOP: POSITION -> VELOCITY ---
         # Include velocity feedforward directly into the commanded velocity calculations
-        cmd_lin_vel_x_world = self.pid_pos['x'].compute(err_x_world, 0.0, dt, cur_lin_vel_world[0]) + des_lin_vel_world[0]
-        cmd_lin_vel_y_world = self.pid_pos['y'].compute(err_y_world, 0.0, dt, cur_lin_vel_world[1]) + des_lin_vel_world[1]
-        cmd_lin_vel_z_world = self.pid_pos['z'].compute(err_z_world, 0.0, dt, cur_lin_vel_world[2]) + des_lin_vel_world[2]
-
-        cmd_ang_vel_roll_world  = self.pid_pos['roll'].compute( err_roll_world,  0.0, dt, cur_ang_vel_world[0]) + des_ang_vel_world[0]
-        cmd_ang_vel_pitch_world = self.pid_pos['pitch'].compute(err_pitch_world, 0.0, dt, cur_ang_vel_world[1]) + des_ang_vel_world[1]
-        cmd_ang_vel_yaw_world   = self.pid_pos['yaw'].compute(  err_yaw_world,   0.0, dt, cur_ang_vel_world[2]) + des_ang_vel_world[2]
+        cmd_lin_vel_world = (des_lin_vel_world + err_pos_dir *
+                             self.pid_pos['pos'].compute(err_pos_norm, 0.0, dt, -np.dot(err_pos_dir, des_lin_vel_world - cur_lin_vel_world)))
+        cmd_ang_vel_world = (des_ang_vel_world + err_axis *
+                             self.pid_pos['ang'].compute(err_angle, 0.0, dt, -np.dot(err_axis, des_ang_vel_world - cur_ang_vel_world)))
 
         # --- 5. INNER LOOP: VELOCITY -> FORCE ---
-        force_x_world = self.pid_vel['x'].compute(cmd_lin_vel_x_world, cur_lin_vel_world[0], dt) + des_lin_acc_world[0]
-        force_y_world = self.pid_vel['y'].compute(cmd_lin_vel_y_world, cur_lin_vel_world[1], dt) + des_lin_acc_world[1]
-        force_z_world = self.pid_vel['z'].compute(cmd_lin_vel_z_world, cur_lin_vel_world[2], dt) + des_lin_acc_world[2]
+        force_x_world = self.pid_vel['x'].compute(cmd_lin_vel_world[0], cur_lin_vel_world[0], dt) + des_lin_acc_world[0]
+        force_y_world = self.pid_vel['y'].compute(cmd_lin_vel_world[1], cur_lin_vel_world[1], dt) + des_lin_acc_world[1]
+        force_z_world = self.pid_vel['z'].compute(cmd_lin_vel_world[2], cur_lin_vel_world[2], dt) + des_lin_acc_world[2]
         force_x_world = force_x_world * 22
         force_y_world = force_y_world * 22
         force_z_world = force_z_world * 22 - 26
 
-        torque_roll_world  = self.pid_vel['roll'].compute( cmd_ang_vel_roll_world,  cur_ang_vel_world[0], dt) + des_ang_acc_world[0]
-        torque_pitch_world = self.pid_vel['pitch'].compute(cmd_ang_vel_pitch_world, cur_ang_vel_world[1], dt) + des_ang_acc_world[1]
-        torque_yaw_world   = self.pid_vel['yaw'].compute(  cmd_ang_vel_yaw_world,   cur_ang_vel_world[2], dt) + des_ang_acc_world[2]
+        torque_roll_world  = self.pid_vel['roll'].compute( cmd_ang_vel_world[0], cur_ang_vel_world[0], dt) + des_ang_acc_world[0]
+        torque_pitch_world = self.pid_vel['pitch'].compute(cmd_ang_vel_world[1], cur_ang_vel_world[1], dt) + des_ang_acc_world[1]
+        torque_yaw_world   = self.pid_vel['yaw'].compute(  cmd_ang_vel_world[2], cur_ang_vel_world[2], dt) + des_ang_acc_world[2]
         torque_roll_world  = torque_roll_world  * 10 + 1
         torque_pitch_world = torque_pitch_world * 10
         torque_yaw_world   = torque_yaw_world   * 10
