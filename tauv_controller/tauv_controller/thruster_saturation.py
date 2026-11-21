@@ -14,24 +14,26 @@ def resolve_wrenches(wrenches_dict):
     cum_force = np.zeros(8)
 
     # Priority order: Heave > Roll/Pitch > Yaw > Surge/Sway
-    prioritized_wrenches = [ 
-        wrenches_dict['z'], 
-        wrenches_dict['roll'] + wrenches_dict['pitch'], 
-        wrenches_dict['yaw'], 
-        wrenches_dict['x'] + wrenches_dict['y'] 
+    prioritized_wrenches = [
+        wrenches_dict['gravbuoy'],
+        wrenches_dict['drag'],
+        wrenches_dict['z'],
+        wrenches_dict['roll'] + wrenches_dict['pitch'],
+        wrenches_dict['yaw'],
+        wrenches_dict['x'] + wrenches_dict['y']
     ]
-    
+
     for wrench in prioritized_wrenches:
         new_force = solve_thrusts(wrench)
-        
+
         s_array = np.ones(8)
-        
+
         pos_mask = new_force > 1e-6
         s_array[pos_mask] = (MAXFORCE - cum_force[pos_mask]) / new_force[pos_mask]
-        
+
         neg_mask = new_force < -1e-6
         s_array[neg_mask] = (-MAXFORCE - cum_force[neg_mask]) / new_force[neg_mask]
-        
+
         s = np.clip(np.min(s_array), 0.0, 1.0)
 
         cum_wrench += (s * wrench)
