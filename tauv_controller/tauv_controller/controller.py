@@ -61,12 +61,12 @@ class Controller(Node):
         }
 
         self.pid_vel = {
-            'x':     PIDController(kp=2.0, ki=0.4, kd=0.05, max_output=3.0),
-            'y':     PIDController(kp=2.0, ki=0.4, kd=0.05, max_output=3.0),
-            'z':     PIDController(kp=2.0, ki=0.4, kd=0.05, max_output=3.0),
-            'roll':  PIDController(kp=2.0, ki=0.4, kd=0.05, max_output=3.0),
-            'pitch': PIDController(kp=2.0, ki=0.4, kd=0.05, max_output=3.0),
-            'yaw':   PIDController(kp=2.0, ki=0.4, kd=0.05, max_output=3.0)
+            'x':     PIDController(kp=2.0, ki=0.4, kd=0.0, max_output=2.3),
+            'y':     PIDController(kp=2.0, ki=0.4, kd=0.0, max_output=2.3),
+            'z':     PIDController(kp=2.0, ki=0.4, kd=0.0, max_output=4.6),
+            'roll':  PIDController(kp=2.0, ki=0.4, kd=0.0, max_output=1.0),
+            'pitch': PIDController(kp=2.0, ki=0.4, kd=0.0, max_output=1.0),
+            'yaw':   PIDController(kp=2.0, ki=0.4, kd=0.0, max_output=3.5)
         }
 
         # self.load_pid_data()
@@ -79,7 +79,7 @@ class Controller(Node):
         self.publish_current_pid_gains()
 
         # Control loop timer
-        self.timer_period = 0.01  # 100Hz
+        self.timer_period = 0.05  # 20Hz
         self.timer = self.create_timer(self.timer_period, self.control_loop)
 
     def odom_callback(self, msg):
@@ -229,6 +229,8 @@ class Controller(Node):
 
         # des_lin_vel_world = R_des_body_to_world @ des_lin_vel_body
         # des_ang_vel_world = R_des_body_to_world @ des_ang_vel_body
+        des_lin_acc_body = R_world_to_body @ des_lin_acc_world
+        des_ang_acc_body = R_world_to_body @ des_ang_acc_world
 
         # --- 3. CALCULATE ERRORS ---
 
@@ -297,36 +299,40 @@ class Controller(Node):
                              self.pid_pos['ang'].compute(err_angle, 0.0, dt, -np.dot(err_axis, des_ang_vel_world - cur_ang_vel_world)))
 
         # --- 5. INNER LOOP: VELOCITY -> FORCE ---
-        force_x_world = self.pid_vel['x'].compute(cmd_lin_vel_world[0], cur_lin_vel_world[0], dt) + des_lin_acc_world[0]
-        force_y_world = self.pid_vel['y'].compute(cmd_lin_vel_world[1], cur_lin_vel_world[1], dt) + des_lin_acc_world[1]
-        force_z_world = self.pid_vel['z'].compute(cmd_lin_vel_world[2], cur_lin_vel_world[2], dt) + des_lin_acc_world[2]
-        force_x_world = force_x_world * 22
-        force_y_world = force_y_world * 22
-        force_z_world = force_z_world * 22 - 26
+        cmd_lin_vel_body = R_world_to_body @ cmd_lin_vel_world
+        cmd_ang_vel_body = R_world_to_body @ cmd_ang_vel_world
+        force_x_body = self.pid_vel['x'].compute(cmd_lin_vel_body[0], cur_lin_vel_body[0], dt) + des_lin_acc_body[0]
+        force_y_body = self.pid_vel['y'].compute(cmd_lin_vel_body[1], cur_lin_vel_body[1], dt) + des_lin_acc_body[1]
+        force_z_body = self.pid_vel['z'].compute(cmd_lin_vel_body[2], cur_lin_vel_body[2], dt) + des_lin_acc_body[2]
+        force_x_body = force_x_body * 22
+        force_y_body = force_y_body * 22
+        force_z_body = force_z_body * 22 - 26
 
-        torque_roll_world  = self.pid_vel['roll'].compute( cmd_ang_vel_world[0], cur_ang_vel_world[0], dt) + des_ang_acc_world[0]
-        torque_pitch_world = self.pid_vel['pitch'].compute(cmd_ang_vel_world[1], cur_ang_vel_world[1], dt) + des_ang_acc_world[1]
-        torque_yaw_world   = self.pid_vel['yaw'].compute(  cmd_ang_vel_world[2], cur_ang_vel_world[2], dt) + des_ang_acc_world[2]
-        torque_roll_world  = torque_roll_world  * 10 + 1
-        torque_pitch_world = torque_pitch_world * 10
-        torque_yaw_world   = torque_yaw_world   * 10
+        torque_roll_body  = self.pid_vel['roll'].compute( cmd_ang_vel_body[0], cur_ang_vel_body[0], dt) + des_ang_acc_body[0]
+        torque_pitch_body = self.pid_vel['pitch'].compute(cmd_ang_vel_body[1], cur_ang_vel_body[1], dt) + des_ang_acc_body[1]
+        torque_yaw_body   = self.pid_vel['yaw'].compute(  cmd_ang_vel_body[2], cur_ang_vel_body[2], dt) + des_ang_acc_body[2]
+        torque_roll_body  = torque_roll_body  * 10 + 1
+        torque_pitch_body = torque_pitch_body * 10
+        torque_yaw_body   = torque_yaw_body   * 10
 
         # self.get_logger().info(f"{force_x_world:5.3f} {force_y_world:5.3f} {force_z_world:5.3f} || {torque_roll_world:5.3f} {torque_pitch_world:5.3f} {torque_yaw_world:5.3f}")
 
         # --- 6. ITS WRENCHING TIME ---
-        demands_world = {
-            'x':     (np.array([force_x_world, 0.0, 0.0]), np.array([0.0, 0.0, 0.0])),
-            'y':     (np.array([0.0, force_y_world, 0.0]), np.array([0.0, 0.0, 0.0])),
-            'z':     (np.array([0.0, 0.0, force_z_world]), np.array([0.0, 0.0, 0.0])),
-            'roll':  (np.array([0.0, 0.0, 0.0]), np.array([torque_roll_world, 0.0, 0.0])),
-            'pitch': (np.array([0.0, 0.0, 0.0]), np.array([0.0, torque_pitch_world, 0.0])),
-            'yaw':   (np.array([0.0, 0.0, 0.0]), np.array([0.0, 0.0, torque_yaw_world]))
+        demands_body = {
+            'x':     (np.array([force_x_body, 0.0, 0.0]), np.array([0.0, 0.0, 0.0])),
+            'y':     (np.array([0.0, force_y_body, 0.0]), np.array([0.0, 0.0, 0.0])),
+            'z':     (np.array([0.0, 0.0, force_z_body]), np.array([0.0, 0.0, 0.0])),
+            'roll':  (np.array([0.0, 0.0, 0.0]), np.array([torque_roll_body, 0.0, 0.0])),
+            'pitch': (np.array([0.0, 0.0, 0.0]), np.array([0.0, torque_pitch_body, 0.0])),
+            'yaw':   (np.array([0.0, 0.0, 0.0]), np.array([0.0, 0.0, torque_yaw_body]))
         }
 
         wrenches = {}
-        for axis, (f_world, t_world) in demands_world.items():
-            f_body = R_world_to_body @ f_world
-            t_body = R_world_to_body @ t_world
+        # for axis, (f_world, t_world) in demands_world.items():
+        #     f_body = R_world_to_body @ f_world
+        #     t_body = R_world_to_body @ t_world
+        #     wrenches[axis] = np.concatenate((f_body, t_body))
+        for axis, (f_body, t_body) in demands_body.items():
             wrenches[axis] = np.concatenate((f_body, t_body))
 
         thruster_forces, wrench = resolve_wrenches(wrenches)
