@@ -61,12 +61,12 @@ class Controller(Node):
         }
 
         self.pid_vel = {
-            'x':     PIDController(kp=2.0, ki=0.4, kd=0.0, max_output=2.3),
-            'y':     PIDController(kp=2.0, ki=0.4, kd=0.0, max_output=2.3),
-            'z':     PIDController(kp=2.0, ki=0.4, kd=0.0, max_output=4.6),
-            'roll':  PIDController(kp=2.0, ki=0.4, kd=0.0, max_output=1.0),
-            'pitch': PIDController(kp=2.0, ki=0.4, kd=0.0, max_output=1.0),
-            'yaw':   PIDController(kp=2.0, ki=0.4, kd=0.0, max_output=3.5)
+            'x':     PIDController(kp=2.0, ki=0.75, kd=0.0, ti=2.0, max_output=2.3),
+            'y':     PIDController(kp=2.0, ki=0.75, kd=0.0, ti=2.0, max_output=2.3),
+            'z':     PIDController(kp=2.0, ki=0.75, kd=0.0, ti=2.0, max_output=4.6),
+            'roll':  PIDController(kp=2.0, ki=0.75, kd=0.0, ti=2.0, max_output=1.0),
+            'pitch': PIDController(kp=2.0, ki=0.75, kd=0.0, ti=2.0, max_output=1.0),
+            'yaw':   PIDController(kp=2.0, ki=0.75, kd=0.0, ti=2.0, max_output=3.5)
         }
 
         # self.load_pid_data()
@@ -227,6 +227,7 @@ class Controller(Node):
             self.setpoint_accel.accel.angular.z
         ])
 
+        # TODO: Reference frames are all messed up for setpoint at the moment
         # des_lin_vel_world = R_des_body_to_world @ des_lin_vel_body
         # des_ang_vel_world = R_des_body_to_world @ des_ang_vel_body
         des_lin_acc_body = R_world_to_body @ des_lin_acc_world

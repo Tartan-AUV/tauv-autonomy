@@ -1,5 +1,5 @@
 class PIDController:
-    def __init__(self, kp=0.0, ki=0.0, Tt=None, kd=0.0, ff=0.0, max_output=5.0):
+    def __init__(self, kp=0.0, ki=0.0, Tt=None, ti=0.0, kd=0.0, ff=0.0, max_output=5.0):
         self.kp = kp
         self.ki = ki
         self.kd = kd
@@ -10,6 +10,7 @@ class PIDController:
         self.Tt = Tt
         if self.Tt is None:
             self.Tt = kp / ki if ki != 0 else None
+        self.ti = ti
 
         self.integral = 0.0
         self.prev_error = 0.0
@@ -20,6 +21,11 @@ class PIDController:
         # 1. Calculate the current integral area and add it to the running total
         # Integral has units of error * seconds (e.g. m*s)
         # The integral contribution to the output is ki * integral
+
+        # Reduce integral if opposing error
+        if self.ti > 0 and self.integral * error < 0:
+            # Forget outdated integral compensation
+            self.integral *= 10 ** (-dt / self.ti)
         integral_area = error * dt
 
         # 2. Calculate the derivative
