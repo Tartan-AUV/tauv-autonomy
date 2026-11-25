@@ -57,16 +57,17 @@ class Controller(Node):
 
         self.pid_pos = {
             'pos':   PIDController(kp=2.5, kd=0.0, max_output=1.0),
-            'ang':   PIDController(kp=1.0, kd=0.0, max_output=2.0)
+            'ang':   PIDController(kp=1.0, kd=0.0, max_output=1.5)
         }
 
         self.pid_vel = {
-            'x':     PIDController(kp=2.0, ki=0.75, kd=0.0, ti=2.0, max_output=2.3),
-            'y':     PIDController(kp=2.0, ki=0.75, kd=0.0, ti=2.0, max_output=2.3),
-            'z':     PIDController(kp=2.0, ki=0.75, kd=0.0, ti=2.0, max_output=4.6),
-            'roll':  PIDController(kp=1.0, ki=0.50, kd=0.1, ti=2.0, max_output=2.5),
-            'pitch': PIDController(kp=1.0, ki=0.50, kd=0.1, ti=2.0, max_output=1.1),
-            'yaw':   PIDController(kp=1.0, ki=0.50, kd=0.1, ti=2.0, max_output=3.5)
+            'x':     PIDController(kp=2.0, ki=0.05, kd=0.0, ti=2.0, max_output=2.3),
+            'y':     PIDController(kp=2.0, ki=0.05, kd=0.0, ti=2.0, max_output=2.3),
+            'z':     PIDController(kp=2.0, ki=0.05, kd=0.0, ti=2.0, max_output=4.6),
+            'roll':  PIDController(kp=1.0, ki=0.50, kd=0.1, ti=2.0, max_output=25.0),
+            'pitch': PIDController(kp=1.0, ki=0.50, kd=0.1, ti=2.0, max_output=11.0),
+            'yaw':   PIDController(kp=1.0, ki=0.50, kd=0.1, ti=2.0, max_output=35.0),
+            'drag':  PIDController(kp=0.0, ki=16.5, kd=0.0, ti=0.0, max_output=35.0) # in Newtons
         }
 
         # self.load_pid_data()
@@ -302,36 +303,61 @@ class Controller(Node):
         # --- 5. INNER LOOP: VELOCITY -> FORCE ---
         cmd_lin_vel_body = R_world_to_body @ cmd_lin_vel_world
         cmd_ang_vel_body = R_world_to_body @ cmd_ang_vel_world
+
+        # drag
+        des_speed = np.linalg.norm(des_lin_vel_world)
+        des_accel_norm = np.linalg.norm(des_lin_acc_world)
+        cmd_lin_vel_norm = np.linalg.norm(cmd_lin_vel_body)
+        cur_lin_vel_norm = np.linalg.norm(cur_lin_vel_body)
+        if des_speed > 0.01:
+            drag_dir = cmd_lin_vel_body / max(cmd_lin_vel_norm, 1e-6)
+            # Freeze integration during acceleration ramps so added-mass lag doesn't wind up drag
+            if des_accel_norm > 0.15:
+                saved_integral = self.pid_vel['drag'].integral
+                drag_mag = self.pid_vel['drag'].compute(cmd_lin_vel_norm, cur_lin_vel_norm, dt)
+                self.pid_vel['drag'].integral = saved_integral
+            else:
+                drag_mag = self.pid_vel['drag'].compute(cmd_lin_vel_norm, cur_lin_vel_norm, dt)
+            force_drag_body = drag_dir * drag_mag
+        else:
+            self.pid_vel['drag'].integral = 0.0
+            force_drag_body = np.zeros(3)
+        # self.get_logger().info(f'{force_drag_body}, ')
+
         force_x_body = self.pid_vel['x'].compute(cmd_lin_vel_body[0], cur_lin_vel_body[0], dt) + des_lin_acc_body[0]
         force_y_body = self.pid_vel['y'].compute(cmd_lin_vel_body[1], cur_lin_vel_body[1], dt) + des_lin_acc_body[1]
         force_z_body = self.pid_vel['z'].compute(cmd_lin_vel_body[2], cur_lin_vel_body[2], dt) + des_lin_acc_body[2]
-        force_x_body = force_x_body * 22 # TODO: Have some centralized file for robot parameters? The sim doesn't count imo
-        force_y_body = force_y_body * 22
-        force_z_body = force_z_body * 22
+        force_x_body *= 22 # TODO: Have some centralized file for robot parameters? The sim doesn't count imo
+        force_y_body *= 22
+        force_z_body *= 22
 
         torque_roll_body  = self.pid_vel['roll'].compute( cmd_ang_vel_body[0], cur_ang_vel_body[0], dt) + des_ang_acc_body[0]
         torque_pitch_body = self.pid_vel['pitch'].compute(cmd_ang_vel_body[1], cur_ang_vel_body[1], dt) + des_ang_acc_body[1]
         torque_yaw_body   = self.pid_vel['yaw'].compute(  cmd_ang_vel_body[2], cur_ang_vel_body[2], dt) + des_ang_acc_body[2]
-        torque_roll_body  = torque_roll_body  * 11
-        torque_pitch_body = torque_pitch_body * 11
-        torque_yaw_body   = torque_yaw_body   * 11
+        # inertia = np.array([[1.0, 0.0, 0.0],
+        #                     [0.0, 1.0, 0.0],
+        #                     [0.0, 0.0, 1.0]])
+        torque_roll_body  *= 1.0
+        torque_pitch_body *= 1.0
+        torque_yaw_body   *= 1.0
 
         # --- 6. ITS WRENCHING TIME ---
         force_grav_body = R_world_to_body @ np.array([0.0, 0.0, -22 * 9.81])
-        torque_grav_body = np.cross(np.array([0.0, 0.035, -0.05]), force_grav_body)
+        torque_grav_body = np.cross(np.array([0.0, 0.035, 0.05]), force_grav_body)
 
         force_buoyant_body = R_world_to_body @ np.array([0.0, 0.0, .025 * 1000 * 9.81])
-        torque_buoyant_body = np.cross(np.array([0.0, 0.035, -0.076]), force_buoyant_body)
+        torque_buoyant_body = np.cross(np.array([0.0, 0.035, 0.076]), force_buoyant_body)
 
         demands_body = {
-            'x':        (np.array([force_x_body, 0.0, 0.0]), np.array([0.0, 0.0, 0.0])),
-            'y':        (np.array([0.0, force_y_body, 0.0]), np.array([0.0, 0.0, 0.0])),
-            'z':        (np.array([0.0, 0.0, force_z_body]), np.array([0.0, 0.0, 0.0])),
-            'roll':     (np.array([0.0, 0.0, 0.0]), np.array([torque_roll_body, 0.0, 0.0])),
-            'pitch':    (np.array([0.0, 0.0, 0.0]), np.array([0.0, torque_pitch_body, 0.0])),
-            'yaw':      (np.array([0.0, 0.0, 0.0]), np.array([0.0, 0.0, torque_yaw_body])),
-            'gravbuoy': (-force_grav_body - force_buoyant_body, -torque_grav_body - torque_buoyant_body),
-            'drag':     (np.array([0.0, 0.0, 0.0]), np.array([0.0, 0.0, 0.0]))
+            'x':     (np.array([force_x_body, 0.0, 0.0]), np.array([0.0, 0.0, 0.0])),
+            'y':     (np.array([0.0, force_y_body, 0.0]), np.array([0.0, 0.0, 0.0])),
+            'z':     (np.array([0.0, 0.0, force_z_body]), np.array([0.0, 0.0, 0.0])),
+            'roll':  (np.array([0.0, 0.0, 0.0]), np.array([torque_roll_body, 0.0, 0.0])),
+            'pitch': (np.array([0.0, 0.0, 0.0]), np.array([0.0, torque_pitch_body, 0.0])),
+            'yaw':   (np.array([0.0, 0.0, 0.0]), np.array([0.0, 0.0, torque_yaw_body])),
+            'grav':  (-force_grav_body , -torque_grav_body),
+            'buoy':  (-force_buoyant_body, -torque_buoyant_body),
+            'drag':  (force_drag_body, np.array([0.0, 0.0, 0.0]))
         }
 
         # TODO: Clean up excess code

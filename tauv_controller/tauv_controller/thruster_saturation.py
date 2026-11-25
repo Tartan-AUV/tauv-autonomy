@@ -15,12 +15,12 @@ def resolve_wrenches(wrenches_dict):
 
     # Priority order: Heave > Roll/Pitch > Yaw > Surge/Sway
     prioritized_wrenches = [
-        wrenches_dict['gravbuoy'],
+        wrenches_dict['grav'] + wrenches_dict['buoy'],
         wrenches_dict['drag'],
         wrenches_dict['z'],
-        wrenches_dict['roll'] + wrenches_dict['pitch'],
+        wrenches_dict['x'] + wrenches_dict['y'],
         wrenches_dict['yaw'],
-        wrenches_dict['x'] + wrenches_dict['y']
+        wrenches_dict['roll'] + wrenches_dict['pitch']
     ]
 
     for wrench in prioritized_wrenches:

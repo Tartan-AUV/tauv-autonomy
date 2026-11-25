@@ -23,7 +23,7 @@ class PIDController:
         # The integral contribution to the output is ki * integral
 
         # Reduce integral if opposing error
-        if self.ti > 0 and self.integral * error < 0:
+        if self.ti > 0.0 and self.integral * error < 0:
             # Forget outdated integral compensation
             self.integral *= 10 ** (-dt / self.ti)
         integral_area = error * dt
@@ -49,7 +49,7 @@ class PIDController:
                      min(self.max_output, output_unclamped))
 
         # 5. Back-calculation anti-windup
-        if dt > 0:
+        if dt > 0.0:
             if self.Tt is not None and self.Tt > 0:
                 anti_windup = (
                     (output - output_unclamped) / self.Tt
