@@ -57,17 +57,17 @@ class Controller(Node):
 
         self.pid_pos = {
             'pos':   PIDController(kp=2.5, kd=0.0, max_output=1.0),
-            'ang':   PIDController(kp=1.0, kd=0.0, max_output=1.5)
+            'ang':   PIDController(kp=3.0, kd=0.0, max_output=1.5)
         }
 
         self.pid_vel = {
-            'x':     PIDController(kp=2.0, ki=0.05, kd=0.0, ti=2.0, max_output=2.3),
-            'y':     PIDController(kp=2.0, ki=0.05, kd=0.0, ti=2.0, max_output=2.3),
-            'z':     PIDController(kp=2.0, ki=0.05, kd=0.0, ti=2.0, max_output=4.6),
-            'roll':  PIDController(kp=1.0, ki=0.50, kd=0.1, ti=2.0, max_output=25.0),
-            'pitch': PIDController(kp=1.0, ki=0.50, kd=0.1, ti=2.0, max_output=11.0),
-            'yaw':   PIDController(kp=1.0, ki=0.50, kd=0.1, ti=2.0, max_output=35.0),
-            'drag':  PIDController(kp=0.0, ki=16.5, kd=0.0, ti=0.0, max_output=35.0) # in Newtons
+            'x':     PIDController(kp=2.00, ki=0.05, kd=0.0, ti=2.0, max_output=2.3),
+            'y':     PIDController(kp=2.00, ki=0.05, kd=0.0, ti=2.0, max_output=2.3),
+            'z':     PIDController(kp=2.00, ki=0.05, kd=0.0, ti=2.0, max_output=4.6),
+            'roll':  PIDController(kp=10.0, ki=3.00, kd=0.5, ti=0.0, max_output=20.0),
+            'pitch': PIDController(kp=10.0, ki=3.00, kd=0.5, ti=0.0, max_output=8.0),
+            'yaw':   PIDController(kp=10.0, ki=3.00, kd=0.5, ti=0.0, max_output=30.0),
+            'drag':  PIDController(kp=0.00, ki=16.5, kd=0.0, ti=0.0, max_output=35.0) # in Newtons
         }
 
         # self.load_pid_data()
@@ -343,10 +343,12 @@ class Controller(Node):
 
         # --- 6. ITS WRENCHING TIME ---
         force_grav_body = R_world_to_body @ np.array([0.0, 0.0, -22 * 9.81])
-        torque_grav_body = np.cross(np.array([0.0, 0.035, 0.05]), force_grav_body)
+        com = np.array([0.0, 0.035, 0.05])
+        torque_grav_body = np.array([0.0, 0.0, 0.0])
 
-        force_buoyant_body = R_world_to_body @ np.array([0.0, 0.0, .025 * 1000 * 9.81])
-        torque_buoyant_body = np.cross(np.array([0.0, 0.035, 0.076]), force_buoyant_body)
+        force_buoyant_body = R_world_to_body @ np.array([0.0, 0.0, 0.025 * 1000 * 9.81])
+        cob = np.array([0.0, 0.035, 0.076])
+        torque_buoyant_body = np.cross(cob-com, force_buoyant_body)
 
         demands_body = {
             'x':     (np.array([force_x_body, 0.0, 0.0]), np.array([0.0, 0.0, 0.0])),

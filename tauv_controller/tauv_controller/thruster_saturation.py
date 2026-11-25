@@ -13,7 +13,6 @@ def resolve_wrenches(wrenches_dict):
     cum_wrench = np.zeros(6)
     cum_force = np.zeros(8)
 
-    # Priority order: Heave > Roll/Pitch > Yaw > Surge/Sway
     prioritized_wrenches = [
         wrenches_dict['grav'] + wrenches_dict['buoy'],
         wrenches_dict['drag'],
