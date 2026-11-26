@@ -30,3 +30,30 @@ def quat_to_rot_matrix(q):
         [    2 * (q.x*q.y + q.w*q.z), 1 - 2 * (q.x**2  + q.z**2 ),     2 * (q.y*q.z - q.w*q.x)],
         [    2 * (q.x*q.z - q.w*q.y),     2 * (q.y*q.z + q.w*q.x), 1 - 2 * (q.x**2  + q.y**2 )]
     ])
+
+def euler_to_rot_matrix(roll, pitch, yaw):
+
+    # Rotation matrix around X-axis (roll)
+    Rx = np.array([
+        [1.0, 0.0, 0.0],
+        [0.0, np.cos(roll), -np.sin(roll)],
+        [0.0, np.sin(roll), np.cos(roll)]
+    ])
+
+    # Rotation matrix around Y-axis (pitch)
+    Ry = np.array([
+        [np.cos(pitch), 0.0, np.sin(pitch)],
+        [0.0, 1.0, 0.0],
+        [-np.sin(pitch), 0.0, np.cos(pitch)]
+    ])
+
+    # Rotation matrix around Z-axis (yaw)
+    Rz = np.array([
+        [np.cos(yaw), -np.sin(yaw), 0.0],
+        [np.sin(yaw), np.cos(yaw), 0.0],
+        [0.0, 0.0, 1.0]
+    ])
+
+    # Combine rotations: Z -> Y -> X
+    R = Rz @ Ry @ Rx
+    return R

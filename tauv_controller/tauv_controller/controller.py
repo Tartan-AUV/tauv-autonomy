@@ -13,7 +13,7 @@ from tauv_msgs.msg import PID
 import numpy as np
 from tauv_controller.pid import PIDController
 from tauv_controller.utils import *
-from tauv_controller.thruster_saturation import resolve_wrenches
+from tauv_controller.thruster_saturation import resolve_wrenches, resolve_wrenches_lsq
 import csv
 from pathlib import Path
 from datetime import datetime
@@ -64,10 +64,10 @@ class Controller(Node):
             'x':     PIDController(kp=2.00, ki=0.05, kd=0.0, ti=2.0, max_output=2.3),
             'y':     PIDController(kp=2.00, ki=0.05, kd=0.0, ti=2.0, max_output=2.3),
             'z':     PIDController(kp=2.00, ki=0.05, kd=0.0, ti=2.0, max_output=4.6),
-            'roll':  PIDController(kp=10.0, ki=3.00, kd=0.5, ti=0.0, max_output=20.0),
-            'pitch': PIDController(kp=10.0, ki=3.00, kd=0.5, ti=0.0, max_output=8.0),
-            'yaw':   PIDController(kp=10.0, ki=3.00, kd=0.5, ti=0.0, max_output=30.0),
-            'drag':  PIDController(kp=0.00, ki=16.5, kd=0.0, ti=0.0, max_output=35.0) # in Newtons
+            'roll':  PIDController(kp=10.0, ki=1.00, kd=0.3, ti=0.0, max_output=20.0),
+            'pitch': PIDController(kp=10.0, ki=1.00, kd=0.3, ti=0.0, max_output=8.0),
+            'yaw':   PIDController(kp=10.0, ki=1.00, kd=0.3, ti=0.0, max_output=30.0),
+            'drag':  PIDController(kp=0.00, ki=15.0, kd=0.0, ti=0.0, max_output=15.0) # in Newtons
         }
 
         # self.load_pid_data()
@@ -168,7 +168,7 @@ class Controller(Node):
 
     def control_loop(self):
         """Main control loop triggered by the timer"""
-        if self.current_state is None or self.setpoint is None:
+        if self.current_state is None or self.setpoint is None or self.setpoint_accel is None:
             # self.publish_current_pid_gains()
             return
 
@@ -229,8 +229,8 @@ class Controller(Node):
         ])
 
         # TODO: Reference frames are all messed up for setpoint at the moment
-        # des_lin_vel_world = R_des_body_to_world @ des_lin_vel_body
-        # des_ang_vel_world = R_des_body_to_world @ des_ang_vel_body
+        des_lin_vel_body = R_world_to_body @ des_lin_vel_world
+        des_ang_vel_body = R_world_to_body @ des_ang_vel_world
         des_lin_acc_body = R_world_to_body @ des_lin_acc_world
         des_ang_acc_body = R_world_to_body @ des_ang_acc_world
 
@@ -295,6 +295,10 @@ class Controller(Node):
 
         # --- 4. OUTER LOOP: POSITION -> VELOCITY ---
         # Include velocity feedforward directly into the commanded velocity calculations
+        des_lin_vel_world *= np.exp(-(err_pos_norm / 2.0 ** 2))
+        des_ang_vel_world *= np.exp(-(err_pos_norm / 2.0 ** 2))
+        des_lin_vel_body  *= np.exp(-(err_pos_norm / 2.0 ** 2))
+        des_lin_acc_body  *= np.exp(-(err_pos_norm / 2.0 ** 2))
         cmd_lin_vel_world = (des_lin_vel_world + err_pos_dir *
                              self.pid_pos['pos'].compute(err_pos_norm, 0.0, dt, -np.dot(err_pos_dir, des_lin_vel_world - cur_lin_vel_world)))
         cmd_ang_vel_world = (des_ang_vel_world + err_axis *
@@ -304,32 +308,36 @@ class Controller(Node):
         cmd_lin_vel_body = R_world_to_body @ cmd_lin_vel_world
         cmd_ang_vel_body = R_world_to_body @ cmd_ang_vel_world
 
+        R_body_to_cont = euler_to_rot_matrix(0.0, 0.0, np.pi/4)
+        R_cont_to_body = R_body_to_cont.T
+        cmd_lin_vel_cont = R_body_to_cont @ cmd_lin_vel_body
+        cur_lin_vel_cont = R_body_to_cont @ cur_lin_vel_body
+        des_lin_acc_cont = R_body_to_cont @ des_lin_acc_body
+
         # drag
-        des_speed = np.linalg.norm(des_lin_vel_world)
-        des_accel_norm = np.linalg.norm(des_lin_acc_world)
-        cmd_lin_vel_norm = np.linalg.norm(cmd_lin_vel_body)
+        des_lin_vel_norm = np.linalg.norm(des_lin_vel_body)
+        des_accel_norm = np.linalg.norm(des_lin_acc_body)
         cur_lin_vel_norm = np.linalg.norm(cur_lin_vel_body)
-        if des_speed > 0.01:
-            drag_dir = cmd_lin_vel_body / max(cmd_lin_vel_norm, 1e-6)
+        if des_lin_vel_norm > 0.05:
+            drag_dir = des_lin_vel_body / max(des_lin_vel_norm, 1e-6)
             # Freeze integration during acceleration ramps so added-mass lag doesn't wind up drag
             if des_accel_norm > 0.15:
                 saved_integral = self.pid_vel['drag'].integral
-                drag_mag = self.pid_vel['drag'].compute(cmd_lin_vel_norm, cur_lin_vel_norm, dt)
+                drag_mag = self.pid_vel['drag'].compute(des_lin_vel_norm, cur_lin_vel_norm, dt)
                 self.pid_vel['drag'].integral = saved_integral
             else:
-                drag_mag = self.pid_vel['drag'].compute(cmd_lin_vel_norm, cur_lin_vel_norm, dt)
+                drag_mag = self.pid_vel['drag'].compute(des_lin_vel_norm, cur_lin_vel_norm, dt)
             force_drag_body = drag_dir * drag_mag
         else:
             self.pid_vel['drag'].integral = 0.0
             force_drag_body = np.zeros(3)
         # self.get_logger().info(f'{force_drag_body}, ')
 
-        force_x_body = self.pid_vel['x'].compute(cmd_lin_vel_body[0], cur_lin_vel_body[0], dt) + des_lin_acc_body[0]
-        force_y_body = self.pid_vel['y'].compute(cmd_lin_vel_body[1], cur_lin_vel_body[1], dt) + des_lin_acc_body[1]
-        force_z_body = self.pid_vel['z'].compute(cmd_lin_vel_body[2], cur_lin_vel_body[2], dt) + des_lin_acc_body[2]
-        force_x_body *= 22 # TODO: Have some centralized file for robot parameters? The sim doesn't count imo
-        force_y_body *= 22
-        force_z_body *= 22
+        force_x_cont = self.pid_vel['x'].compute(cmd_lin_vel_cont[0], cur_lin_vel_cont[0], dt) + des_lin_acc_cont[0]
+        force_y_cont = self.pid_vel['y'].compute(cmd_lin_vel_cont[1], cur_lin_vel_cont[1], dt) + des_lin_acc_cont[1]
+        force_z_cont = self.pid_vel['z'].compute(cmd_lin_vel_cont[2], cur_lin_vel_cont[2], dt) + des_lin_acc_cont[2]
+        # TODO: Have some centralized file for robot parameters? The sim doesn't count imo
+        force_x_body, force_y_body, force_z_body = R_cont_to_body @ np.array([force_x_cont, force_y_cont, force_z_cont]) * 22
 
         torque_roll_body  = self.pid_vel['roll'].compute( cmd_ang_vel_body[0], cur_ang_vel_body[0], dt) + des_ang_acc_body[0]
         torque_pitch_body = self.pid_vel['pitch'].compute(cmd_ang_vel_body[1], cur_ang_vel_body[1], dt) + des_ang_acc_body[1]
@@ -362,17 +370,11 @@ class Controller(Node):
             'drag':  (force_drag_body, np.array([0.0, 0.0, 0.0]))
         }
 
-        # TODO: Clean up excess code
         wrenches = {}
-        # wrenches = {}
-        # for axis, (f_world, t_world) in demands_world.items():
-        #     f_body = R_world_to_body @ f_world
-        #     t_body = R_world_to_body @ t_world
-        #     wrenches[axis] = np.concatenate((f_body, t_body))
         for axis, (f_body, t_body) in demands_body.items():
             wrenches[axis] = np.concatenate((f_body, t_body))
 
-        thruster_forces, wrench = resolve_wrenches(wrenches)
+        thruster_forces, wrench = resolve_wrenches_lsq(wrenches)
         thruster_forces.armed = True
         self.thruster_pub.publish(thruster_forces)
         self.wrench_pub.publish(wrench)
