@@ -105,6 +105,16 @@ def quat_to_euler(q: np.ndarray) -> Tuple[float, float, float]:
 
     return roll, pitch, yaw
 
+# TODO: idk if we want to put all these helper functions in one place
+def quat_to_rot_matrix(q):
+    """Converts a quaternion to a 3x3 rotation matrix (Body to World)"""
+    x, y, z, w = q
+    return np.array([
+        [1 - 2 * (y**2  + z**2 ),     2 * (x*y - w*z),     2 * (x*z + w*y)],
+        [    2 * (x*y + w*z), 1 - 2 * (x**2  + z**2 ),     2 * (y*z - w*x)],
+        [    2 * (x*z - w*y),     2 * (y*z + w*x), 1 - 2 * (x**2  + y**2 )]
+    ])
+
 
 @dataclass(frozen=True)
 class CubicBoundary:
@@ -243,10 +253,13 @@ class PurePursuitPlanner:
         duration = max(1.0, distance / speed)
         num_samples = int(math.ceil(duration / res)) + 1
 
+        # Fix frames on current velocity
+        R_body_to_world = quat_to_rot_matrix(current_state.orientation)
+
         # --- 2. Translational cubics (X, Y, Z) ---
         p0 = current_state.position
         p1 = target_state.position
-        v0 = current_state.linear_velocity
+        v0 = R_body_to_world @ current_state.linear_velocity
         v1 = target_state.linear_velocity if use_target_vel else np.zeros(3)
 
         linear_coeffs = np.zeros((3, 4))
@@ -308,6 +321,9 @@ class PurePursuitPlanner:
         speed = max(speed_mps, 0.01)
         res = max(res_sec, 0.01)
 
+        # Fix frames on current velocity
+        R_body_to_world = quat_to_rot_matrix(current_state.orientation)
+
         p0 = current_state.position
         p1 = target_state.position
         displacement = p1 - p0
@@ -320,7 +336,7 @@ class PurePursuitPlanner:
         # Project boundary linear velocities onto the line direction -- this
         # lets speed continue smoothly into/out of the segment without
         # introducing any perpendicular (off-line) motion.
-        v0_along = float(np.dot(current_state.linear_velocity, direction))
+        v0_along = float(np.dot(R_body_to_world @ current_state.linear_velocity, direction))
         v1_along = float(np.dot(target_state.linear_velocity, direction)) if use_target_vel else 0.0
 
         arc_bound = CubicBoundary(0.0, v0_along, distance, v1_along)
